@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	vergeos "github.com/verge-io/govergeos"
@@ -18,6 +19,7 @@ import (
 // BlockController implements driver.ControllerBackend for block volumes.
 type BlockController struct {
 	vmDrives      VMDriveClient
+	driveStatus   DriveStatusClient
 	vms           VMClient
 	poolVMID      int // VM $key where drives are created before attachment
 	poolMachineID int // VM internal machine ID for drive assignment
@@ -36,11 +38,29 @@ func NewBlockController(ctx context.Context, client *vergeos.Client, poolVMID in
 	klog.Infof("Pool VM %d (%s) has machine ID %d", poolVMID, poolVM.Name, poolVM.Machine)
 	return &BlockController{
 		vmDrives:      client.VMDrives,
+		driveStatus:   newDriveStatusAPI(),
 		vms:           client.VMs,
 		poolVMID:      poolVMID,
 		poolMachineID: poolVM.Machine,
 	}, nil
 }
+
+// Drive statuses VergeOS reports (VMDrive.PowerState).
+const (
+	driveOnline  = "online"
+	driveOffline = "offline"
+	driveHotplug = "hotplug" // a hotplug or unplug is in flight, or failed and left the drive stuck
+)
+
+const (
+	// hotplugGrace is how long a drive may stay in hotplug status before it
+	// counts as stuck. A hotplug that works takes a few seconds.
+	hotplugGrace = 30 * time.Second
+	// hotplugWait bounds the wait for a hotplugged drive to come online, so a
+	// failed hotplug is reported before the external-attacher's default 15 s
+	// call timeout turns it into a bare DeadlineExceeded.
+	hotplugWait = 11 * time.Second
+)
 
 // defaultVolumeBytes is the size used when the request gives no capacity.
 const defaultVolumeBytes int64 = 1 << 30 // 1 GiB
@@ -213,6 +233,7 @@ func (c *BlockController) DeleteVolume(ctx context.Context, req *csi.DeleteVolum
 type nodeVMInfo struct {
 	vmID      int // VM $key — used for hotplug actions
 	machineID int // Internal machine reference — used for drive assignment
+	name      string
 }
 
 // escapeFilterString escapes a value for use inside a single-quoted VergeOS
@@ -240,7 +261,7 @@ func (c *BlockController) findVM(ctx context.Context, what, filter string, match
 	case 0:
 		return nil, status.Errorf(codes.NotFound, "no VergeOS VM found matching %s", what)
 	case 1:
-		return &nodeVMInfo{vmID: found[0].ID.Int(), machineID: found[0].Machine}, nil
+		return &nodeVMInfo{vmID: found[0].ID.Int(), machineID: found[0].Machine, name: found[0].Name}, nil
 	default:
 		return nil, status.Errorf(codes.FailedPrecondition, "%d VergeOS VMs match %s; refusing to guess", len(found), what)
 	}
@@ -273,6 +294,35 @@ func (c *BlockController) resolveNodeVM(ctx context.Context, nodeID string) (*no
 func (c *BlockController) vmForMachine(ctx context.Context, machineID int) (*nodeVMInfo, error) {
 	return c.findVM(ctx, fmt.Sprintf("machine %d", machineID), fmt.Sprintf("machine eq %d", machineID),
 		func(vm vergeos.VM) bool { return vm.Machine == machineID })
+}
+
+// resetStuckHotplug handles a drive VergeOS reports in hotplug status. A
+// hotplug that fails leaves the drive in that status for good, and VergeOS
+// then refuses every hotplug and unplug of it with 422 "already hotplugging".
+// Once the status is older than hotplugGrace, the status record is set back to
+// offline so the drive can be hotplugged again. It returns the time the drive
+// got stuck.
+func (c *BlockController) resetStuckHotplug(ctx context.Context, driveID int) (time.Time, error) {
+	st, err := c.driveStatus.Get(ctx, driveID)
+	if err != nil {
+		return time.Time{}, status.Errorf(codes.Unavailable, "getting the status record of drive %d: %v", driveID, err)
+	}
+	// shortcut: compares VergeOS's clock with ours, upgrade if clock skew near hotplugGrace shows up.
+	since := time.Unix(st.Modified, 0)
+	if st.Status != driveHotplug || time.Since(since) < hotplugGrace {
+		return time.Time{}, status.Errorf(codes.Unavailable, "drive %d is changing state in VergeOS (status %q); retrying", driveID, st.Status)
+	}
+	if st.State != driveOffline {
+		// An unplug that never finished: the VM may still have the device.
+		return time.Time{}, status.Errorf(codes.FailedPrecondition,
+			"drive %d has been stuck in VergeOS hotplug status since %s with state %q; not resetting it because the VM may still have the device",
+			driveID, since.UTC().Format(time.RFC3339), st.State)
+	}
+	if err := c.driveStatus.Reset(ctx, st.Key); err != nil {
+		return time.Time{}, status.Errorf(codes.Unavailable, "resetting the status record of drive %d: %v", driveID, err)
+	}
+	klog.Warningf("Drive %d was stuck in VergeOS hotplug status since %s; reset its status record to offline", driveID, since.UTC().Format(time.RFC3339))
+	return since, nil
 }
 
 func (c *BlockController) ControllerPublishVolume(ctx context.Context, req *csi.ControllerPublishVolumeRequest) (*csi.ControllerPublishVolumeResponse, error) {
@@ -323,12 +373,21 @@ func (c *BlockController) ControllerPublishVolume(ctx context.Context, req *csi.
 
 	publishContext := map[string]string{"serial": drive.Serial}
 
+	// A drive left in hotplug status, on the target or parked on the pool,
+	// must be reset first: VergeOS refuses to hotplug it otherwise.
+	var stuckSince time.Time
+	if drive.PowerState == driveHotplug && (drive.Machine == target.machineID || drive.Machine == c.poolMachineID) {
+		if stuckSince, err = c.resetStuckHotplug(ctx, driveID); err != nil {
+			return nil, err
+		}
+	}
+
 	switch drive.Machine {
 	case target.machineID:
 		// Already assigned to the target. A previous attempt may have moved
 		// the drive and then failed to hotplug it, so only report success
 		// once the drive is actually online.
-		if drive.PowerState == "online" {
+		if drive.PowerState == driveOnline {
 			klog.Infof("Drive %d already attached and online on VM %d (idempotent)", driveID, target.vmID)
 			return &csi.ControllerPublishVolumeResponse{PublishContext: publishContext}, nil
 		}
@@ -353,7 +412,18 @@ func (c *BlockController) ControllerPublishVolume(ctx context.Context, req *csi.
 
 	// Hotplug the drive so the guest OS can see it. On failure the drive
 	// stays assigned to the target and a retry lands in the case above.
-	if err := c.vmDrives.HotplugDrive(ctx, target.vmID, driveID); err != nil {
+	hotplugCtx, cancel := context.WithTimeout(ctx, hotplugWait)
+	err = c.vmDrives.HotplugDrive(hotplugCtx, target.vmID, driveID)
+	cancel()
+	if err != nil {
+		if !stuckSince.IsZero() {
+			// Seen when the VM's QEMU process kept the drive's block node
+			// from an earlier unplug: every hotplug into that VM fails until
+			// the VM gets a new QEMU process.
+			return nil, status.Errorf(codes.FailedPrecondition,
+				"drive %d cannot be hotplugged into VM %d (%s): it was stuck in VergeOS hotplug status since %s, and the hotplug failed again after the driver reset the status (%v). Live-migrate or power-cycle the VM in VergeOS; the next retry then attaches the drive",
+				driveID, target.vmID, target.name, stuckSince.UTC().Format(time.RFC3339), err)
+		}
 		return nil, status.Errorf(codes.Unavailable, "hotplugging drive %d into VM %d: %v", driveID, target.vmID, err)
 	}
 
@@ -436,9 +506,17 @@ func (c *BlockController) ControllerUnpublishVolume(ctx context.Context, req *cs
 		}
 	}
 
+	// A hotplug that failed left the drive in hotplug status and the VM never
+	// got the device. Reset the status so the drive can attach to another node.
+	if drive.PowerState == driveHotplug {
+		if _, err := c.resetStuckHotplug(ctx, driveID); err != nil {
+			return nil, err
+		}
+	}
+
 	// Hot-unplug before moving. Never move a drive the guest may still have:
 	// on failure return a retryable error and leave the drive where it is.
-	if owner != nil && drive.PowerState == "online" {
+	if owner != nil && drive.PowerState == driveOnline {
 		if err := c.vmDrives.HotUnplugDrive(ctx, owner.vmID, driveID); err != nil && !vergeos.IsNotFoundError(err) {
 			return nil, status.Errorf(codes.Unavailable, "hot-unplugging drive %d from VM %d: %v", driveID, owner.vmID, err)
 		}

@@ -226,6 +226,25 @@ kubectl -n kube-system create secret generic vergeos-credentials \
 kubectl apply -f deploy/kubernetes/
 ```
 
+## Troubleshooting
+
+### A block volume won't attach: drive stuck in hotplug status
+
+The pod stays in `ContainerCreating` and its events show one of:
+
+```
+AttachVolume.Attach failed ... drive <id> cannot be hotplugged into VM <vm> (<name>): it was stuck in VergeOS hotplug status since ...
+AttachVolume.Attach failed ... 422 at /vm_actions: The specified drive is already hotplugging   (driver 0.1.3 and older)
+```
+
+**Cause.** A hotplug that fails inside VergeOS leaves the drive's status at `hotplug`, and VergeOS then refuses every hotplug and unplug of that drive. The usual reason is in the VM's log in VergeOS: `Unable to hotplug drive: Duplicate nodes with node-name='drive<id>'`. The VM's QEMU process kept the drive's block node from an earlier unplug, so the drive can't be plugged into that VM again until the VM gets a new QEMU process. In our tests about 1 in 10 re-plugs of a drive into a VM it had been unplugged from failed this way.
+
+**What the driver does.** Once a drive has been in `hotplug` status for 30 seconds, the block controller sets the drive's status record back to `offline` and tries the hotplug again. On detach it does the same reset and returns the drive to the pool, so the volume can attach to another node. The driver never restarts or moves a VM.
+
+**What you do.** Live-migrate the node VM to another VergeOS host (it takes a few seconds and the node stays up), or power-cycle it through VergeOS. A reboot inside the guest is not enough. The next attach retry then succeeds on its own. To get the pod running first, cordon the node and delete the pod: the volume attaches to another node.
+
+With driver 0.1.3 or older, also set the status record back yourself before the retry: `PUT /api/v4/machine_drive_status/<key>` with `{"status":"offline","state":"offline"}`, where `<key>` comes from `GET /api/v4/machine_drive_status?filter=parent_drive eq <id>`.
+
 ## Building
 
 ```bash
