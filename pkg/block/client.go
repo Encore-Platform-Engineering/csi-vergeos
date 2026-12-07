@@ -17,6 +17,20 @@ type VMDriveClient interface {
 	HotUnplugDrive(ctx context.Context, vmID, driveID int) error
 }
 
+// DriveStatus is a drive's VergeOS status record (machine_drive_status).
+type DriveStatus struct {
+	Key      int    `json:"$key"`
+	Status   string `json:"status"`   // online, offline, or hotplug while VergeOS plugs or unplugs
+	State    string `json:"state"`    // online or offline: where the drive was before Status became hotplug
+	Modified int64  `json:"modified"` // Unix seconds of the last change
+}
+
+// DriveStatusClient reads a drive's status record and sets it back to offline.
+type DriveStatusClient interface {
+	Get(ctx context.Context, driveID int) (*DriveStatus, error)
+	Reset(ctx context.Context, statusKey int) error
+}
+
 // VMClient abstracts the govergeos VMs API for testing.
 type VMClient interface {
 	Get(ctx context.Context, id int) (*vergeos.VM, error)
