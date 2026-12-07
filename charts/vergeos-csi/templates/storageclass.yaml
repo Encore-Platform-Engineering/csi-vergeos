@@ -36,6 +36,6 @@ provisioner: csi-block.verge.io
 parameters:
   interface: {{ .Values.block.storageClass.interface | quote }}
 reclaimPolicy: {{ .Values.block.storageClass.reclaimPolicy }}
-allowVolumeExpansion: false
+allowVolumeExpansion: {{ .Values.block.storageClass.allowVolumeExpansion }}
 volumeBindingMode: {{ .Values.block.storageClass.volumeBindingMode }}
 {{- end }}

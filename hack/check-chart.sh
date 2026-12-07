@@ -125,6 +125,20 @@ blocksc='select(.kind=="StorageClass" and .provisioner=="csi-block.verge.io")'
 if yq eval "$blocksc | .metadata.annotations" /tmp/chart-default.yaml | gq is-default-class; then fail "block StorageClass is default without isDefault"; fi
 render --set block.storageClass.isDefault=true | yq eval "$blocksc | .metadata.annotations.\"storageclass.kubernetes.io/is-default-class\"" - | gq -x true || fail "isDefault=true must annotate the block StorageClass"
 
+echo "== volume expansion (block only)"
+for f in /tmp/chart-default.yaml deploy/kubernetes/block-controller.yaml; do
+  q "$f" 'select(.kind=="Deployment" and (.metadata.name | test("block-controller$"))) | .spec.template.spec.containers[] | select(.name=="csi-resizer")' >/dev/null || fail "$f: no csi-resizer sidecar"
+done
+for f in /tmp/chart-default.yaml deploy/kubernetes/rbac.yaml; do
+  q "$f" 'select(.kind=="ClusterRole") | .rules[] | select(.resources[] == "persistentvolumeclaims/status")' >/dev/null || fail "$f: no persistentvolumeclaims/status rule"
+done
+for f in /tmp/chart-default.yaml deploy/kubernetes/storageclass.yaml; do
+  q "$f" "$blocksc | select(.allowVolumeExpansion == true)" >/dev/null || fail "$f: block StorageClass must allow expansion"
+  q "$f" 'select(.kind=="StorageClass" and .provisioner=="csi-nas.verge.io") | select(.allowVolumeExpansion == false)' >/dev/null || fail "$f: NAS StorageClass must not allow expansion"
+done
+render --set block.storageClass.allowVolumeExpansion=false | yq eval "$blocksc | .allowVolumeExpansion" - | gq -x false || fail "allowVolumeExpansion=false must render false"
+if gq -E 'csi-resizer|persistentvolumeclaims/status' /tmp/chart-nas-only.yaml; then fail "resizer rendered with block.enabled=false"; fi
+
 echo "== CSIDriver fsGroupPolicy"
 for f in /tmp/chart-default.yaml deploy/kubernetes/csidriver.yaml; do
   q "$f" 'select(.kind=="CSIDriver" and .metadata.name=="csi-block.verge.io") | .spec.fsGroupPolicy' | gq -x File || fail "$f: block CSIDriver fsGroupPolicy must be File"

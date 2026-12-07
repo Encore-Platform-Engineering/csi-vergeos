@@ -407,6 +407,11 @@ func (c *NASController) ValidateVolumeCapabilities(_ context.Context, req *csi.V
 	}, nil
 }
 
+// ControllerExpandVolume is not supported by NAS (no EXPAND_VOLUME capability).
+func (c *NASController) ControllerExpandVolume(_ context.Context, _ *csi.ControllerExpandVolumeRequest) (*csi.ControllerExpandVolumeResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "NAS driver does not support volume expansion")
+}
+
 func (c *NASController) ControllerGetCapabilities() []*csi.ControllerServiceCapability {
 	return []*csi.ControllerServiceCapability{
 		{

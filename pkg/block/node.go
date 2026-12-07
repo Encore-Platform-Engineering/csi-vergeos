@@ -252,6 +252,39 @@ func (n *BlockNode) NodeUnpublishVolume(_ context.Context, req *csi.NodeUnpublis
 	return &csi.NodeUnpublishVolumeResponse{}, nil
 }
 
+// NodeExpandVolume grows the filesystem of a published volume to fill its
+// device, after ControllerExpandVolume grew the drive.
+func (n *BlockNode) NodeExpandVolume(_ context.Context, req *csi.NodeExpandVolumeRequest) (*csi.NodeExpandVolumeResponse, error) {
+	if req.VolumeId == "" {
+		return nil, status.Error(codes.InvalidArgument, "volume ID is required")
+	}
+	if req.VolumePath == "" {
+		return nil, status.Error(codes.InvalidArgument, "volume path is required")
+	}
+
+	// Raw block volumes have no filesystem to grow. The capability is
+	// optional in this request, so also recognise a device node.
+	if req.VolumeCapability.GetBlock() != nil {
+		return &csi.NodeExpandVolumeResponse{}, nil
+	}
+	fi, err := os.Stat(req.VolumePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, status.Errorf(codes.NotFound, "volume path %q does not exist", req.VolumePath)
+		}
+		return nil, status.Errorf(codes.Internal, "checking volume path: %v", err)
+	}
+	if fi.Mode()&os.ModeDevice != 0 {
+		return &csi.NodeExpandVolumeResponse{}, nil
+	}
+
+	klog.Infof("Expanding filesystem of volume %s at %s", req.VolumeId, req.VolumePath)
+	if err := n.mounter.ResizeFS(req.VolumePath); err != nil {
+		return nil, status.Errorf(codes.Internal, "growing filesystem: %v", err)
+	}
+	return &csi.NodeExpandVolumeResponse{}, nil
+}
+
 func (n *BlockNode) NodeGetCapabilities() []*csi.NodeServiceCapability {
 	return []*csi.NodeServiceCapability{
 		{
@@ -265,6 +298,13 @@ func (n *BlockNode) NodeGetCapabilities() []*csi.NodeServiceCapability {
 			Type: &csi.NodeServiceCapability_Rpc{
 				Rpc: &csi.NodeServiceCapability_RPC{
 					Type: csi.NodeServiceCapability_RPC_GET_VOLUME_STATS,
+				},
+			},
+		},
+		{
+			Type: &csi.NodeServiceCapability_Rpc{
+				Rpc: &csi.NodeServiceCapability_RPC{
+					Type: csi.NodeServiceCapability_RPC_EXPAND_VOLUME,
 				},
 			},
 		},

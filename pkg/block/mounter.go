@@ -14,6 +14,9 @@ type BlockMounter interface {
 
 	// Unmount unmounts the given target path.
 	Unmount(target string) error
+
+	// ResizeFS grows the filesystem mounted at mountPath to fill its device.
+	ResizeFS(mountPath string) error
 }
 
 // DeviceDiscovery abstracts block device discovery for testing.

@@ -75,6 +75,13 @@ func (ns *NodeService) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnp
 	return ns.backend.NodeUnpublishVolume(ctx, req)
 }
 
+func (ns *NodeService) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVolumeRequest) (*csi.NodeExpandVolumeResponse, error) {
+	if ns.backend == nil {
+		return nil, status.Error(codes.Unimplemented, "node backend not configured")
+	}
+	return ns.backend.NodeExpandVolume(ctx, req)
+}
+
 func (ns *NodeService) NodeGetInfo(ctx context.Context, _ *csi.NodeGetInfoRequest) (*csi.NodeGetInfoResponse, error) {
 	nodeID := ns.nodeID
 	if ns.resolver != nil {

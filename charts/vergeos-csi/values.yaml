@@ -56,6 +56,7 @@ block:
     enabled: true
     name: vergeos-block
     isDefault: false  # mark as the cluster default StorageClass
+    allowVolumeExpansion: true  # grow a PVC by raising its storage request
     interface: "virtio-scsi"
     reclaimPolicy: Delete
     volumeBindingMode: Immediate
@@ -66,6 +67,8 @@ sidecars:
     image: registry.k8s.io/sig-storage/csi-provisioner:v5.1.0
   attacher:
     image: registry.k8s.io/sig-storage/csi-attacher:v4.7.0
+  resizer:
+    image: registry.k8s.io/sig-storage/csi-resizer:v2.3.1
   registrar:
     image: registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.12.0
   liveness:

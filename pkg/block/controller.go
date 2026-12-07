@@ -459,6 +459,65 @@ func (c *BlockController) ControllerUnpublishVolume(ctx context.Context, req *cs
 	return &csi.ControllerUnpublishVolumeResponse{}, nil
 }
 
+// ControllerExpandVolume grows the VergeOS drive to capacity_range.required_bytes.
+// VergeOS grows a drive whether or not it is attached, and never shrinks one.
+func (c *BlockController) ControllerExpandVolume(ctx context.Context, req *csi.ControllerExpandVolumeRequest) (*csi.ControllerExpandVolumeResponse, error) {
+	if req.VolumeId == "" {
+		return nil, status.Error(codes.InvalidArgument, "volume ID is required")
+	}
+	cr := req.CapacityRange
+	if cr == nil || cr.RequiredBytes <= 0 || cr.LimitBytes < 0 {
+		return nil, status.Error(codes.InvalidArgument, "capacity range with positive required bytes is required")
+	}
+	if cr.LimitBytes > 0 && cr.RequiredBytes > cr.LimitBytes {
+		return nil, status.Errorf(codes.OutOfRange, "required bytes %d exceed limit bytes %d", cr.RequiredBytes, cr.LimitBytes)
+	}
+
+	driveID, err := decodeVolumeID(req.VolumeId)
+	if err != nil {
+		return nil, status.Errorf(codes.InvalidArgument, "invalid volume ID: %v", err)
+	}
+
+	unlock, err := c.locks.lock(ctx, fmt.Sprintf("drive:%d", driveID))
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
+	drive, err := c.vmDrives.Get(ctx, driveID)
+	if err != nil {
+		if vergeos.IsNotFoundError(err) {
+			return nil, status.Errorf(codes.NotFound, "drive %d not found: %v", driveID, err)
+		}
+		return nil, status.Errorf(codes.Unavailable, "getting drive %d: %v", driveID, err)
+	}
+	if !strings.HasPrefix(drive.Name, driver.VolumeNamePrefix) {
+		return nil, status.Errorf(codes.NotFound, "drive %d (%q) is not a %q volume", driveID, drive.Name, driver.VolumeNamePrefix)
+	}
+
+	size := drive.SizeBytes
+	if size >= cr.RequiredBytes {
+		// Already big enough (a retry, or a smaller request): nothing to grow.
+		if cr.LimitBytes > 0 && size > cr.LimitBytes {
+			return nil, status.Errorf(codes.OutOfRange, "drive %d is %d bytes, above limit bytes %d; volumes cannot shrink", driveID, size, cr.LimitBytes)
+		}
+		klog.Infof("Drive %d is already %d bytes (>= %d requested), nothing to expand (idempotent)", driveID, size, cr.RequiredBytes)
+	} else {
+		updated, err := c.vmDrives.Update(ctx, driveID, &vergeos.VMDriveUpdateRequest{SizeBytes: &cr.RequiredBytes})
+		if err != nil {
+			return nil, status.Errorf(codes.Unavailable, "growing drive %d to %d bytes: %v", driveID, cr.RequiredBytes, err)
+		}
+		klog.Infof("Grew drive %d from %d to %d bytes", driveID, size, updated.SizeBytes)
+		size = updated.SizeBytes
+	}
+
+	return &csi.ControllerExpandVolumeResponse{
+		CapacityBytes: size,
+		// A raw block volume has no filesystem for the node to grow.
+		NodeExpansionRequired: req.VolumeCapability.GetBlock() == nil,
+	}, nil
+}
+
 func (c *BlockController) ValidateVolumeCapabilities(_ context.Context, req *csi.ValidateVolumeCapabilitiesRequest) (*csi.ValidateVolumeCapabilitiesResponse, error) {
 	if req.VolumeId == "" {
 		return nil, status.Error(codes.InvalidArgument, "volume ID is required")
@@ -532,6 +591,13 @@ func (c *BlockController) ControllerGetCapabilities() []*csi.ControllerServiceCa
 			Type: &csi.ControllerServiceCapability_Rpc{
 				Rpc: &csi.ControllerServiceCapability_RPC{
 					Type: csi.ControllerServiceCapability_RPC_PUBLISH_UNPUBLISH_VOLUME,
+				},
+			},
+		},
+		{
+			Type: &csi.ControllerServiceCapability_Rpc{
+				Rpc: &csi.ControllerServiceCapability_RPC{
+					Type: csi.ControllerServiceCapability_RPC_EXPAND_VOLUME,
 				},
 			},
 		},
