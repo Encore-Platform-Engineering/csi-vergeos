@@ -121,6 +121,8 @@ helm install vergeos-csi verge-io/vergeos-csi \
   --set block.enabled=false
 ```
 
+On **k0s**, kubelet uses `/var/lib/k0s/kubelet`; add `--set kubeletDir=/var/lib/k0s/kubelet`. The value is used for the plugin socket, registration dir, the `--kubelet-registration-path`, and the Bidirectional pods and `plugins/kubernetes.io/csi` (block staging) mounts. A mismatch means the node plugin never registers.
+
 Verify:
 
 ```bash
@@ -136,13 +138,21 @@ Key Helm values:
 | `vergeos.host` | | VergeOS API URL (include `https://`) |
 | `vergeos.apiKey` | | VergeOS API key |
 | `vergeos.existingSecret` | | Use a pre-created Secret instead |
+| `vergeos.verifySSL` | `"true"` | `"false"` disables TLS verification. Prefer `caBundle`/`caSecret` for a private CA |
+| `vergeos.caBundle` | | Inline PEM of the private VergeOS root CA. Mutually exclusive with `caSecret` |
+| `vergeos.caSecret` / `vergeos.caSecretKey` | | Existing Secret (same namespace) and key (default `ca.crt`) holding the CA PEM |
 | `nas.enabled` | `true` | Deploy the NAS driver |
 | `block.enabled` | `true` | Deploy the Block driver |
-| `block.poolVmId` | `0` | VergeOS VM ID to hold idle block drives |
+| `block.poolVmId` | | **Required** when block is enabled. VergeOS VM ID to hold idle block drives |
+| `block.storageClass.isDefault` | `false` | Annotate the block StorageClass as the cluster default (`storageclass.kubernetes.io/is-default-class`) |
 | `nas.storageClass.nasServiceName` | `k8s-nas` | VergeOS NAS service name |
 | `nas.storageClass.allowedHosts` | RFC1918 ranges | IPs/CIDRs allowed to mount NFS exports. **Narrow to your node subnets** |
 | `nas.storageClass.allowAll` | `false` | Export to every host (insecure; excludes `allowedHosts`) |
 | `nas.storageClass.squash` | `no_root_squash` | `root_squash`, `all_squash` or `no_root_squash` |
+| `kubeletDir` | `/var/lib/kubelet` | Kubelet root dir on nodes. Set to `/var/lib/k0s/kubelet` on k0s |
+| `node.tolerations` | `[{operator: Exists}]` | Node DaemonSet tolerations (runs on tainted nodes) |
+| `node.priorityClassName` | `system-node-critical` | Node DaemonSet priority class |
+| `controller.tolerations` / `controller.priorityClassName` | empty | Controller Deployment scheduling |
 | `logLevel` | `5` | klog verbosity (0–10) |
 
 ### NAS export security
@@ -165,7 +175,23 @@ Default decision: the driver is fail-closed with `root_squash`. The Helm chart a
 
 `nasServiceVM` creates a NAS service on that VM if `nasServiceName` does not exist. The VergeOS API accepts a service `name`, but the bundled govergeos client cannot set it, so VergeOS derives it from the VM name. Name the VM exactly `nasServiceName`; otherwise `CreateVolume` fails with `FailedPrecondition` (and never creates a second service on that VM). Pre-creating the NAS service is recommended.
 
+### Private VergeOS CA
+
+Set one of `vergeos.caBundle` (inline PEM) or `vergeos.caSecret` (+ `caSecretKey`), and keep `vergeos.verifySSL: "true"`. The chart mounts the CA at `/etc/vergeos/ca.crt` in both controller Deployments and sets `SSL_CERT_FILE` (Go replaces its default trust roots with that file, so it must contain the CA that signs the VergeOS cert). A changed `caBundle` rolls the pods; a changed `caSecret` Secret does not, so run `kubectl rollout restart` after editing it. Only the controllers talk to VergeOS; the node plugin needs no CA.
+
+```bash
+helm upgrade --install csi charts/vergeos-csi ... --set-file vergeos.caBundle=vergeos-root.pem
+```
+
+### fsGroup
+
+The `csi-block.verge.io` CSIDriver sets `fsGroupPolicy: File`, so kubelet applies a pod's `securityContext.fsGroup` to the volume on every mount: non-root pods (e.g. `runAsUser: 1000`, `fsGroup: 1000`) can write to the root of a block PVC. The `csi-nas.verge.io` CSIDriver sets `fsGroupPolicy: None`: kubelet never chowns NFS volumes; ownership is governed by the StorageClass `squash` setting. On an upgrade the existing CSIDriver is patched in place; the policy takes effect when a volume is next mounted.
+
 ### Raw manifests
+
+The manifests in `deploy/kubernetes/` are **default-kubelet-only** (`/var/lib/kubelet`). They are not templated. For k0s or any other kubelet dir, use the Helm chart (`kubeletDir`) or generate manifests with `helm template --set kubeletDir=<dir> charts/vergeos-csi`.
+
+The node DaemonSet has its own ServiceAccount (`get nodes` only) and does not receive the VergeOS credentials Secret; only the controllers do.
 
 Apply the manifests in `deploy/kubernetes/` directly. You'll need to create a `vergeos-credentials` Secret manually:
 

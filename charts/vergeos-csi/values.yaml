@@ -3,15 +3,25 @@ image:
   tag: "0.1.0"
   pullPolicy: IfNotPresent
 
+# Kubelet root dir on the nodes. k0s: /var/lib/k0s/kubelet
+kubeletDir: /var/lib/kubelet
+
 imagePullSecrets: []
 # - name: ghcr-credentials
 
 vergeos:
-  # Full URL including scheme, e.g. https://10.8.8.26
+  # Full URL including scheme, e.g. https://vergeos.example.net
   host: ""
   apiKey: ""
   verifySSL: "true"
   existingSecret: ""
+  # Trust a private VergeOS root CA (use with verifySSL "true"). Set at most one.
+  # Mounted at /etc/vergeos/ca.crt in both controllers with SSL_CERT_FILE set;
+  # it replaces the container's default trust roots. Changing caBundle rolls the pods.
+  # caBundle: inline PEM. caSecret: existing Secret (same namespace) + key.
+  caBundle: ""
+  caSecret: ""
+  caSecretKey: ca.crt
 
 # NAS driver settings
 nas:
@@ -40,10 +50,11 @@ nas:
 # Block driver settings
 block:
   enabled: true
-  poolVmId: "0"
+  poolVmId: ""  # required when block.enabled (VergeOS VM $key)
   storageClass:
     enabled: true
     name: vergeos-block
+    isDefault: false  # mark as the cluster default StorageClass
     interface: "virtio-scsi"
     reclaimPolicy: Delete
     volumeBindingMode: Immediate
@@ -60,6 +71,8 @@ sidecars:
     image: registry.k8s.io/sig-storage/livenessprobe:v2.14.0
 
 controller:
+  priorityClassName: ""
+  tolerations: []
   resources:
     requests:
       cpu: 10m
@@ -68,6 +81,11 @@ controller:
       memory: 128Mi
 
 node:
+  # The node plugin must run on every node that can mount volumes, including
+  # tainted ones (control-plane, dedicated pools), and must not be evicted.
+  priorityClassName: system-node-critical
+  tolerations:
+    - operator: Exists
   resources:
     requests:
       cpu: 10m

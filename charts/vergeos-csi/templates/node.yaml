@@ -14,8 +14,15 @@ spec:
       labels:
         app: {{ include "vergeos-csi.name" . }}-node
     spec:
-      serviceAccountName: {{ include "vergeos-csi.name" . }}
+      serviceAccountName: {{ include "vergeos-csi.nodeName" . }}
       hostNetwork: false
+      {{- with .Values.node.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with .Values.node.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -37,16 +44,25 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: spec.nodeName
-          envFrom:
-            - secretRef:
-                name: {{ include "vergeos-csi.secretName" . }}
+          ports:
+            - name: healthz-nas
+              containerPort: 9808
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: healthz-nas
+            initialDelaySeconds: 10
+            timeoutSeconds: 3
+            periodSeconds: 10
+            failureThreshold: 5
           securityContext:
             privileged: true
           volumeMounts:
             - name: nas-socket-dir
               mountPath: /csi-nas
             - name: pods-mount-dir
-              mountPath: /var/lib/kubelet/pods
+              mountPath: {{ .Values.kubeletDir }}/pods
               mountPropagation: Bidirectional
           resources:
             {{- toYaml .Values.node.resources | nindent 12 }}
@@ -71,16 +87,29 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: spec.nodeName
-          envFrom:
-            - secretRef:
-                name: {{ include "vergeos-csi.secretName" . }}
+          ports:
+            - name: healthz-block
+              containerPort: 9809
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: healthz-block
+            initialDelaySeconds: 10
+            timeoutSeconds: 3
+            periodSeconds: 10
+            failureThreshold: 5
           securityContext:
             privileged: true
           volumeMounts:
             - name: block-socket-dir
               mountPath: /csi-block
             - name: pods-mount-dir
-              mountPath: /var/lib/kubelet/pods
+              mountPath: {{ .Values.kubeletDir }}/pods
+              mountPropagation: Bidirectional
+            # NodeStageVolume mounts under here; must propagate to the host.
+            - name: csi-staging-dir
+              mountPath: {{ .Values.kubeletDir }}/plugins/kubernetes.io/csi
               mountPropagation: Bidirectional
             - name: device-dir
               mountPath: /dev
@@ -94,7 +123,7 @@ spec:
           image: {{ .Values.sidecars.registrar.image }}
           args:
             - "--csi-address=/csi-nas/csi.sock"
-            - "--kubelet-registration-path=/var/lib/kubelet/plugins/csi-nas.verge.io/csi.sock"
+            - "--kubelet-registration-path={{ .Values.kubeletDir }}/plugins/csi-nas.verge.io/csi.sock"
             - "--v={{ .Values.logLevel }}"
           volumeMounts:
             - name: nas-socket-dir
@@ -115,7 +144,7 @@ spec:
           image: {{ .Values.sidecars.registrar.image }}
           args:
             - "--csi-address=/csi-block/csi.sock"
-            - "--kubelet-registration-path=/var/lib/kubelet/plugins/csi-block.verge.io/csi.sock"
+            - "--kubelet-registration-path={{ .Values.kubeletDir }}/plugins/csi-block.verge.io/csi.sock"
             - "--v={{ .Values.logLevel }}"
           volumeMounts:
             - name: block-socket-dir
@@ -170,24 +199,28 @@ spec:
         {{- if .Values.nas.enabled }}
         - name: nas-socket-dir
           hostPath:
-            path: /var/lib/kubelet/plugins/csi-nas.verge.io/
+            path: {{ .Values.kubeletDir }}/plugins/csi-nas.verge.io/
             type: DirectoryOrCreate
         {{- end }}
         {{- if .Values.block.enabled }}
         - name: block-socket-dir
           hostPath:
-            path: /var/lib/kubelet/plugins/csi-block.verge.io/
+            path: {{ .Values.kubeletDir }}/plugins/csi-block.verge.io/
             type: DirectoryOrCreate
         {{- end }}
         - name: registration-dir
           hostPath:
-            path: /var/lib/kubelet/plugins_registry/
+            path: {{ .Values.kubeletDir }}/plugins_registry/
             type: DirectoryOrCreate
         - name: pods-mount-dir
           hostPath:
-            path: /var/lib/kubelet/pods
+            path: {{ .Values.kubeletDir }}/pods
             type: Directory
         {{- if .Values.block.enabled }}
+        - name: csi-staging-dir
+          hostPath:
+            path: {{ .Values.kubeletDir }}/plugins/kubernetes.io/csi
+            type: DirectoryOrCreate
         - name: device-dir
           hostPath:
             path: /dev
