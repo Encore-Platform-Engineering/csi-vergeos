@@ -52,6 +52,9 @@ func (m *mockNodeBackend) NodePublishVolume(_ context.Context, _ *csi.NodePublis
 func (m *mockNodeBackend) NodeUnpublishVolume(_ context.Context, _ *csi.NodeUnpublishVolumeRequest) (*csi.NodeUnpublishVolumeResponse, error) {
 	return &csi.NodeUnpublishVolumeResponse{}, nil
 }
+func (m *mockNodeBackend) NodeExpandVolume(_ context.Context, _ *csi.NodeExpandVolumeRequest) (*csi.NodeExpandVolumeResponse, error) {
+	return &csi.NodeExpandVolumeResponse{}, nil
+}
 func (m *mockNodeBackend) NodeGetCapabilities() []*csi.NodeServiceCapability {
 	return nil
 }

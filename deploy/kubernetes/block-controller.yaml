@@ -90,6 +90,27 @@ spec:
             limits:
               memory: 128Mi
 
+        # CSI resizer sidecar (volume expansion)
+        - name: csi-resizer
+          image: registry.k8s.io/sig-storage/csi-resizer:v2.3.1
+          args:
+            - "--csi-address=/csi/csi.sock"
+            - "--v=5"
+            - "--leader-election"
+            - "--leader-election-namespace=kube-system"
+            # Drives grow while in use, so there is no in-use error to handle
+            # and no need to watch every pod.
+            - "--handle-volume-inuse-error=false"
+          volumeMounts:
+            - name: socket-dir
+              mountPath: /csi
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+
         # Liveness probe sidecar
         - name: liveness-probe
           image: registry.k8s.io/sig-storage/livenessprobe:v2.14.0

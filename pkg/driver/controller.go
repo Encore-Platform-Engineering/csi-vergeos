@@ -46,6 +46,13 @@ func (cs *ControllerService) ControllerUnpublishVolume(ctx context.Context, req 
 	return cs.backend.ControllerUnpublishVolume(ctx, req)
 }
 
+func (cs *ControllerService) ControllerExpandVolume(ctx context.Context, req *csi.ControllerExpandVolumeRequest) (*csi.ControllerExpandVolumeResponse, error) {
+	if cs.backend == nil {
+		return nil, status.Error(codes.Unimplemented, "controller backend not configured")
+	}
+	return cs.backend.ControllerExpandVolume(ctx, req)
+}
+
 func (cs *ControllerService) ValidateVolumeCapabilities(ctx context.Context, req *csi.ValidateVolumeCapabilitiesRequest) (*csi.ValidateVolumeCapabilitiesResponse, error) {
 	if cs.backend == nil {
 		return nil, status.Error(codes.Unimplemented, "controller backend not configured")

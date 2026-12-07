@@ -32,5 +32,5 @@ parameters:
   # VM drive interface type. Default: virtio-scsi.
   interface: "virtio-scsi"
 reclaimPolicy: Delete
-allowVolumeExpansion: false
+allowVolumeExpansion: true
 volumeBindingMode: Immediate

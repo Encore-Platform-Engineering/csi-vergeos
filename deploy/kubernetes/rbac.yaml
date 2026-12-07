@@ -1,4 +1,4 @@
-# Controller: provisioner + attacher sidecars.
+# Controller: provisioner, attacher and resizer sidecars.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -30,6 +30,13 @@ rules:
   - apiGroups: ["storage.k8s.io"]
     resources: ["volumeattachments/status"]
     verbs: ["patch"]
+  # Resizer needs these (block only)
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims/status"]
+    verbs: ["patch"]
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["volumeattributesclasses"]
+    verbs: ["get", "list", "watch"]
   # CSI node info
   - apiGroups: ["storage.k8s.io"]
     resources: ["csinodes"]
