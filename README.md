@@ -145,6 +145,7 @@ Key Helm values:
 | `block.enabled` | `true` | Deploy the Block driver |
 | `block.poolVmId` | | **Required** when block is enabled. VergeOS VM ID to hold idle block drives |
 | `block.storageClass.isDefault` | `false` | Annotate the block StorageClass as the cluster default (`storageclass.kubernetes.io/is-default-class`) |
+| `block.storageClass.allowVolumeExpansion` | `true` | Let block PVCs grow (see [Volume expansion](#volume-expansion)) |
 | `nas.storageClass.nasServiceName` | `k8s-nas` | VergeOS NAS service name |
 | `nas.storageClass.allowedHosts` | RFC1918 ranges | IPs/CIDRs allowed to mount NFS exports. **Narrow to your node subnets** |
 | `nas.storageClass.allowAll` | `false` | Export to every host (insecure; excludes `allowedHosts`) |
@@ -188,6 +189,8 @@ helm upgrade --install csi charts/vergeos-csi ... --set-file vergeos.caBundle=ve
 Block volumes support `fsType` `ext4` (default) and `xfs`; other types are rejected with `InvalidArgument`. StorageClass `mountOptions` are passed to the filesystem mount. `volumeMode: Block` is supported on the block driver with `ReadWriteOnce` (the device node is bind-mounted into the pod, never formatted) and rejected by the NAS driver. Read-only raw block (`SINGLE_NODE_READER_ONLY`, `readOnly: true`) is rejected: a read-only bind mount does not stop writes to a device node.
 
 **Volume stats.** Both node plugins advertise `GET_VOLUME_STATS`, so kubelet exports `kubelet_volume_stats_*` for their PVCs: filesystem volumes report bytes and inodes (`statfs`), raw block volumes report the device size only.
+
+<a id="volume-expansion"></a>**Volume expansion.** Block PVCs grow in place: raise `spec.resources.requests.storage` on the PVC. The controller grows the VergeOS drive, then the node plugin grows the filesystem (`resize2fs` for ext4, `xfs_growfs` for xfs). It works while a pod uses the volume, and a volume no pod uses has its filesystem grown when it is next mounted. Raw block volumes get the larger device with no node step. Volumes can't shrink. NAS volumes can't be expanded. `allowVolumeExpansion` is mutable, so `helm upgrade` turns it on for an existing `vergeos-block` StorageClass and its existing PVCs.
 
 ### fsGroup
 

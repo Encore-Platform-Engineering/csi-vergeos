@@ -107,6 +107,11 @@ func (n *NASNode) NodeUnstageVolume(_ context.Context, _ *csi.NodeUnstageVolumeR
 	return nil, status.Error(codes.Unimplemented, "NAS driver does not use staging")
 }
 
+// NodeExpandVolume is not supported by NAS (no EXPAND_VOLUME capability).
+func (n *NASNode) NodeExpandVolume(_ context.Context, _ *csi.NodeExpandVolumeRequest) (*csi.NodeExpandVolumeResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "NAS driver does not support volume expansion")
+}
+
 func (n *NASNode) NodeGetCapabilities() []*csi.NodeServiceCapability {
 	// NAS does NOT advertise STAGE_UNSTAGE_VOLUME — NFS doesn't need staging.
 	return []*csi.NodeServiceCapability{

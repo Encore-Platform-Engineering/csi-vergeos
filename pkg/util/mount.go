@@ -3,6 +3,7 @@ package util
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"k8s.io/klog/v2"
 	"k8s.io/mount-utils"
@@ -95,6 +96,27 @@ func NewSafeMounter() *SafeMounter {
 func (m *SafeMounter) FormatAndMount(source, target, fsType string, options []string) error {
 	klog.Infof("FormatAndMount: device=%s, target=%s, fsType=%s", source, target, fsType)
 	return m.safe.FormatAndMount(source, target, fsType, options)
+}
+
+// ResizeFS grows the filesystem mounted at mountPath to fill its device. It
+// does nothing when the filesystem already fills the device.
+func (m *SafeMounter) ResizeFS(mountPath string) error {
+	device, _, err := mount.GetDeviceNameFromMount(m.Mounter.Interface, mountPath)
+	if err != nil {
+		return fmt.Errorf("finding device mounted at %q: %w", mountPath, err)
+	}
+	if device == "" {
+		return fmt.Errorf("%q is not a mount point", mountPath)
+	}
+	// Make the kernel re-read the capacity, in case it has not noticed the
+	// grown drive yet. Best effort: only SCSI devices have a rescan file.
+	rescan := filepath.Join("/sys/class/block", filepath.Base(device), "device/rescan")
+	if err := os.WriteFile(rescan, []byte("1"), 0o200); err != nil && !os.IsNotExist(err) {
+		klog.Warningf("Rescanning %s: %v", device, err)
+	}
+	klog.Infof("ResizeFS: device=%s, mountPath=%s", device, mountPath)
+	_, err = mount.NewResizeFs(m.safe.Exec).Resize(device, mountPath)
+	return err
 }
 
 // Mount performs a regular mount (used for bind mounts).

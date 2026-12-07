@@ -67,6 +67,9 @@ func (m *mockVMDriveClient) Update(ctx context.Context, driveID int, req *vergeo
 	if req.Machine != nil {
 		d.Machine = *req.Machine
 	}
+	if req.SizeBytes != nil {
+		d.SizeBytes = *req.SizeBytes
+	}
 	return d, nil
 }
 
@@ -320,6 +323,9 @@ func TestBlockControllerGetCapabilities(t *testing.T) {
 	}
 	if !capTypes[csi.ControllerServiceCapability_RPC_PUBLISH_UNPUBLISH_VOLUME] {
 		t.Error("expected PUBLISH_UNPUBLISH_VOLUME capability")
+	}
+	if !capTypes[csi.ControllerServiceCapability_RPC_EXPAND_VOLUME] {
+		t.Error("expected EXPAND_VOLUME capability")
 	}
 }
 

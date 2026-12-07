@@ -103,6 +103,26 @@ spec:
             limits:
               memory: 128Mi
 
+        - name: csi-resizer
+          image: {{ .Values.sidecars.resizer.image }}
+          args:
+            - "--csi-address=/csi/csi.sock"
+            - "--v={{ .Values.logLevel }}"
+            - "--leader-election"
+            - "--leader-election-namespace={{ .Release.Namespace }}"
+            # Drives grow while in use, so there is no in-use error to handle
+            # and no need to watch every pod.
+            - "--handle-volume-inuse-error=false"
+          volumeMounts:
+            - name: socket-dir
+              mountPath: /csi
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+
         - name: liveness-probe
           image: {{ .Values.sidecars.liveness.image }}
           args:

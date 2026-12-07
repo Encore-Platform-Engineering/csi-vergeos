@@ -20,6 +20,8 @@ type mockBlockMounter struct {
 	formatErr    error
 	mountErr     error
 	unmountErr   error
+	resizeErr    error
+	resizeCalls  []string
 
 	formatCalls []mountCall
 	mountCalls  []mountCall
@@ -62,6 +64,11 @@ func (m *mockBlockMounter) Unmount(target string) error {
 	}
 	delete(m.mountedPaths, target)
 	return nil
+}
+
+func (m *mockBlockMounter) ResizeFS(mountPath string) error {
+	m.resizeCalls = append(m.resizeCalls, mountPath)
+	return m.resizeErr
 }
 
 type mockDeviceDiscovery struct {
@@ -308,6 +315,9 @@ func TestNodeGetCapabilities_Block(t *testing.T) {
 	}
 	if !has[csi.NodeServiceCapability_RPC_GET_VOLUME_STATS] {
 		t.Error("block node should advertise GET_VOLUME_STATS")
+	}
+	if !has[csi.NodeServiceCapability_RPC_EXPAND_VOLUME] {
+		t.Error("block node should advertise EXPAND_VOLUME")
 	}
 }
 
