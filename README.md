@@ -67,7 +67,7 @@ The block driver uses a **pool VM** — a dedicated VergeOS VM that acts as a ho
 4. **NodePublishVolume** — bind-mounts the staging path into the pod.
 5. **ControllerUnpublishVolume** — resolves the node ID the same way, hot-unplugs the drive and moves it back to the pool VM. If the drive is held by a different (live) VM the call is a no-op; if the holder VM no longer exists the drive is moved straight back to the pool. A failed hot-unplug returns a retryable error and the drive is not moved.
 
-Block volumes are ReadWriteOnce, filesystem mode only (`SINGLE_NODE_*`; RWX and raw block are rejected with `InvalidArgument`). Only drives named `csi-*` are published, unpublished or deleted. Publishing a drive that is attached to another node fails with `FailedPrecondition` until it is unpublished there; a retry after a failed hotplug re-hotplugs. `DeleteVolume` refuses attached drives (`FailedPrecondition`). `CreateVolume` is idempotent by name on the pool VM only (no scan of other VMs): same name with an incompatible size returns `AlreadyExists`, `limit_bytes` is honored (`OutOfRange` if `required_bytes` exceeds it), and VergeOS list errors return `Unavailable` rather than risking a duplicate drive.
+Block volumes are ReadWriteOnce, `SINGLE_NODE_*` only; RWX and multi-node modes are rejected with `InvalidArgument`. Both filesystem and raw block (`volumeMode: Block`) are accepted; read-only raw block is rejected (see [Node volume capabilities](#node-volume-capabilities)). Only drives named `csi-*` are published, unpublished or deleted. Publishing a drive that is attached to another node fails with `FailedPrecondition` until it is unpublished there; a retry after a failed hotplug re-hotplugs. `DeleteVolume` refuses attached drives (`FailedPrecondition`). `CreateVolume` is idempotent by name on the pool VM only (no scan of other VMs): same name with an incompatible size returns `AlreadyExists`, `limit_bytes` is honored (`OutOfRange` if `required_bytes` exceeds it), and VergeOS list errors return `Unavailable` rather than risking a duplicate drive.
 
 ## Project Structure
 
@@ -182,6 +182,10 @@ Set one of `vergeos.caBundle` (inline PEM) or `vergeos.caSecret` (+ `caSecretKey
 ```bash
 helm upgrade --install csi charts/vergeos-csi ... --set-file vergeos.caBundle=vergeos-root.pem
 ```
+
+### Node volume capabilities
+
+Block volumes support `fsType` `ext4` (default) and `xfs`; other types are rejected with `InvalidArgument`. StorageClass `mountOptions` are passed to the filesystem mount. `volumeMode: Block` is supported on the block driver with `ReadWriteOnce` (the device node is bind-mounted into the pod, never formatted) and rejected by the NAS driver. Read-only raw block (`SINGLE_NODE_READER_ONLY`, `readOnly: true`) is rejected: a read-only bind mount does not stop writes to a device node.
 
 ### fsGroup
 
